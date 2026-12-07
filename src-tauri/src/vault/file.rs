@@ -28,10 +28,60 @@ pub fn save_document(
     buf.extend_from_slice(&nonce);
     buf.extend_from_slice(&ciphertext);
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| VaultError::Io(e.to_string()))?;
+    write_private_atomic(path, &buf)
+}
+
+/// Replace `path` with `bytes` so that a reader — or the next start of the app — sees either
+/// the old file or the complete new one, never a part of it, and so that only the owner can
+/// read the result.
+///
+/// The vault is rewritten on every edit. Writing it in place meant that a crash, a full disk
+/// or a power cut half-way through left a truncated file where every connection used to be.
+/// Here the bytes go to a sibling temporary file, are flushed to disk, and only then renamed
+/// over the destination; the rename is atomic on the same filesystem.
+///
+/// The mode is 0600 and a directory created on the way is 0700: a plaintext export holds
+/// passwords, and even the sealed vault is nobody else's business on a shared machine.
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    let io = |e: std::io::Error| VaultError::Io(e.to_string());
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).map_err(io)?;
     }
-    std::fs::write(path, &buf).map_err(|e| VaultError::Io(e.to_string()))
+
+    let tmp = {
+        let mut s = path.as_os_str().to_owned();
+        s.push(format!(".tmp-{}", std::process::id()));
+        std::path::PathBuf::from(s)
+    };
+    let written = (|| -> std::io::Result<()> {
+        // `create_new`: never follow or reuse something already sitting at the temporary name.
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(e));
+    }
+    // Make the rename itself durable. Failing to is not worth failing the save over: the new
+    // file is complete and in place either way.
+    if let Some(parent) = parent {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
 }
 
 pub fn load_document(path: &Path, password: &str) -> Result<Vec<u8>, VaultError> {
@@ -84,6 +134,75 @@ mod tests {
         p.push(format!("remota-test-{name}.dat"));
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn tmp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("remota-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_saved_vault_is_readable_by_its_owner_only() {
+        let path = tmp_dir("mode").join("vault.dat");
+        save_document(&path, "pw", KdfParams::default(), b"{}").unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[test]
+    fn saving_over_a_world_readable_vault_tightens_it() {
+        // Vaults written by earlier versions were created with the default mode.
+        use std::os::unix::fs::PermissionsExt;
+        let path = tmp_dir("tighten").join("vault.dat");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        save_document(&path, "pw", KdfParams::default(), b"{}").unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(load_document(&path, "pw").unwrap(), b"{}");
+    }
+
+    #[test]
+    fn a_directory_created_for_the_vault_is_private() {
+        let dir = tmp_dir("newdir").join("remota");
+        save_document(&dir.join("vault.dat"), "pw", KdfParams::default(), b"{}").unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+    }
+
+    #[test]
+    fn a_save_leaves_no_temporary_file_behind() {
+        let dir = tmp_dir("leftover");
+        save_document(&dir.join("vault.dat"), "pw", KdfParams::default(), b"{}").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["vault.dat"]);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_previous_file_intact() {
+        // The destination is replaced only by a rename of a complete file. Make that rename
+        // impossible (the destination is a non-empty directory) and check nothing was lost and
+        // nothing was left behind — the same guarantee a full disk or a crash relies on.
+        let dir = tmp_dir("failed");
+        let dest = dir.join("vault.dat");
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(dest.join("keep"), b"precious").unwrap();
+
+        assert!(write_private_atomic(&dest, b"new bytes").is_err());
+        assert_eq!(std::fs::read(dest.join("keep")).unwrap(), b"precious");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["vault.dat"], "the temporary file must be cleaned up");
     }
 
     #[test]
