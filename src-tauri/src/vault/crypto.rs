@@ -66,16 +66,16 @@ pub fn derive_key(password: &str, salt: &[u8], params: KdfParams) -> Zeroizing<[
 }
 
 pub fn seal(key: &[u8; 32], nonce: &[u8; 12], plaintext: &[u8]) -> Vec<u8> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::from(key));
     cipher
-        .encrypt(Nonce::from_slice(nonce), plaintext)
+        .encrypt(<&Nonce<_>>::from(nonce), plaintext)
         .expect("AES-256-GCM encrypt não falha com nonce/len válidos")
 }
 
 pub fn open(key: &[u8; 32], nonce: &[u8; 12], ciphertext: &[u8]) -> Result<Vec<u8>, VaultError> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::from(key));
     cipher
-        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .decrypt(<&Nonce<_>>::from(nonce), ciphertext)
         .map_err(|_| VaultError::Crypto)
 }
 
