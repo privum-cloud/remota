@@ -1,0 +1,30 @@
+# Changes to these paths need a review from a maintainer, whoever opens the PR.
+# They are the places where a small diff can change what gets built, signed,
+# shipped or trusted: dependencies, CI, the updater, the webview's permissions
+# and the code that carries credentials and session traffic.
+
+# Dependencies
+/package.json                       @italiancoder1950
+/package-lock.json                  @italiancoder1950
+/src-tauri/Cargo.toml               @italiancoder1950
+/src-tauri/Cargo.lock               @italiancoder1950
+/server/**/Cargo.toml               @italiancoder1950
+/server/Cargo.lock                  @italiancoder1950
+
+# CI, release and packaging
+/.github/                           @italiancoder1950
+/scripts/                           @italiancoder1950
+/packaging/                         @italiancoder1950
+/server/deploy/                     @italiancoder1950
+
+# What the app is allowed to do, and how it updates itself
+/src-tauri/tauri.conf.json          @italiancoder1950
+/src-tauri/capabilities/            @italiancoder1950
+/src-tauri/build.rs                 @italiancoder1950
+/src-tauri/src/update.rs            @italiancoder1950
+
+# Credentials and session traffic
+/src-tauri/src/gateway/             @italiancoder1950
+/src-tauri/src/vault/               @italiancoder1950
+/server/relay/                      @italiancoder1950
+/server/agent/                      @italiancoder1950
