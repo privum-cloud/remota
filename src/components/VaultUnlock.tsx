@@ -9,11 +9,18 @@ type Props = {
 
 export function VaultUnlock({ exists, error, onUnlock }: Props) {
   const [pw, setPw] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // Creating a vault asks for the password twice. It is typed blind and there is no way to
+  // recover or change it afterwards: one mistyped character would seal every connection saved
+  // from then on behind a password nobody knows.
+  const mismatch = !exists && confirm.length > 0 && pw !== confirm;
+  const ready = pw.length > 0 && (exists || pw === confirm);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!pw) return;
+    if (!ready) return;
     setBusy(true);
     try {
       await onUnlock(pw);
@@ -53,7 +60,17 @@ export function VaultUnlock({ exists, error, onUnlock }: Props) {
           placeholder={exists ? "Master password" : "New master password"}
           style={input}
         />
-        <button type="submit" disabled={busy || !pw} style={{ ...primaryBtn, opacity: busy || !pw ? 0.6 : 1 }}>
+        {!exists && (
+          <input
+            type="password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+            placeholder="Confirm master password"
+            style={input}
+          />
+        )}
+        {mismatch && <div style={{ color: colors.danger, fontSize: 12 }}>The passwords do not match.</div>}
+        <button type="submit" disabled={busy || !ready} style={{ ...primaryBtn, opacity: busy || !ready ? 0.6 : 1 }}>
           {busy ? "…" : exists ? "Unlock" : "Create vault"}
         </button>
         {error && <div style={{ color: colors.danger, fontSize: 12 }}>{error}</div>}
