@@ -9,7 +9,8 @@ use crate::model::{Document, Gateway, Node, Relay};
 use crate::settings::Settings;
 use crate::update::{delivery, Delivery, RELEASES_URL};
 use crate::vault::{
-    is_encrypted, load_document, open_document, save_document, KdfParams, VaultError, VaultManager,
+    is_encrypted, load_document, open_document, save_document, write_private_atomic, KdfParams,
+    VaultError, VaultManager,
 };
 
 pub struct AppState {
@@ -196,7 +197,8 @@ pub fn export_connections(state: State<AppState>, path: String) -> Result<Import
     guard_not_vault_path(state.vault.path(), Path::new(&path))?;
     let doc = state.vault.tree()?;
     let json = serde_json::to_vec_pretty(&doc).map_err(|e| VaultError::Io(e.to_string()))?;
-    std::fs::write(&path, &json).map_err(|e| VaultError::Io(e.to_string()))?;
+    // Owner-only and atomic: this file holds every password in the clear.
+    write_private_atomic(Path::new(&path), &json)?;
     let connections = crate::importer::count_connections(&doc.nodes);
     Ok(ImportReport {
         connections,
