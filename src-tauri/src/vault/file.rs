@@ -13,8 +13,8 @@ pub fn save_document(
 ) -> Result<(), VaultError> {
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    getrandom::getrandom(&mut salt).map_err(|e| VaultError::Io(e.to_string()))?;
-    getrandom::getrandom(&mut nonce).map_err(|e| VaultError::Io(e.to_string()))?;
+    getrandom::fill(&mut salt).map_err(|e| VaultError::Io(e.to_string()))?;
+    getrandom::fill(&mut nonce).map_err(|e| VaultError::Io(e.to_string()))?;
 
     let key = derive_key(password, &salt, params);
     let ciphertext = seal(&key, &nonce, plaintext);
