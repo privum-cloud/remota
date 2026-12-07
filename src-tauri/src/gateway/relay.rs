@@ -13,7 +13,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message as TMessage;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
-use crate::gateway::tunnel::AsyncStream;
+use crate::gateway::tunnel::{split_host_port, AsyncStream};
 use crate::gateway::{with_timeout, CONNECT_TIMEOUT};
 use crate::model::Relay;
 
@@ -238,12 +238,14 @@ fn parse_relay_base(url: &str) -> Result<(bool, String, u16), BoxErr> {
     };
     let host_port = rest.split('/').next().unwrap_or(rest);
     let default_port = if tls { 443 } else { 80 };
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(default_port)),
-        None => (host_port.to_string(), default_port),
-    };
+    let (host, port) = split_host_port(host_port, default_port);
     if host.is_empty() {
         return Err("relay url has empty host".into());
+    }
+    // ws:// and http:// would send the session token and the tunnelled bytes (VNC and
+    // Telnet are unencrypted) in clear text, so they are only allowed to this machine.
+    if !tls && !matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1") {
+        return Err(format!("refusing plaintext relay url {url}: use wss:// (ws:// is only allowed for localhost)").into());
     }
     Ok((tls, host, port))
 }
@@ -282,6 +284,18 @@ mod tests {
         assert_eq!(parse_relay_base("ws://127.0.0.1:8787").unwrap(), (false, "127.0.0.1".into(), 8787));
         assert_eq!(parse_relay_base("https://r.example/").unwrap(), (true, "r.example".into(), 443));
         assert!(parse_relay_base("relay.example").is_err());
+    }
+
+    #[test]
+    fn parse_relay_base_refuses_plaintext_to_remote_hosts() {
+        for url in ["ws://relay.example", "http://relay.example:8080", "ws://10.0.0.5:8787", "ws://relay.example/x"] {
+            let err = parse_relay_base(url).unwrap_err().to_string();
+            assert!(err.contains("wss://"), "{url}: {err}");
+        }
+        assert_eq!(parse_relay_base("ws://localhost:8787").unwrap(), (false, "localhost".into(), 8787));
+        assert_eq!(parse_relay_base("http://LOCALHOST").unwrap(), (false, "LOCALHOST".into(), 80));
+        assert_eq!(parse_relay_base("ws://[::1]:8787").unwrap(), (false, "::1".into(), 8787));
+        assert_eq!(parse_relay_base("wss://[2001:db8::7]").unwrap(), (true, "2001:db8::7".into(), 443));
     }
 
     #[test]
