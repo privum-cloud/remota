@@ -6,6 +6,9 @@ on:
     # broke it rather than at merge time.
     branches: [main, "feat/**", "fix/**", "deps/**", "build/**", "release/**"]
   pull_request:
+  # main is behind a merge queue. Required checks are evaluated on the queue's
+  # temporary branch, so without this trigger a queued PR would wait forever.
+  merge_group:
 
 jobs:
   # The desktop app. src-tauri and server are separate cargo workspaces and
