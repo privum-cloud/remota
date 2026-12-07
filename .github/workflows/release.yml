@@ -19,7 +19,7 @@ jobs:
   draft:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Open a draft release
         run: |
           gh release create "${{ github.ref_name }}" \
@@ -31,7 +31,7 @@ jobs:
     needs: draft
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install the libraries Tauri links against
         run: |
@@ -45,7 +45,7 @@ jobs:
       - name: Show the toolchain
         run: rustc --version && cargo --version
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 20
           cache: npm
@@ -73,7 +73,7 @@ jobs:
     needs: linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # Installed copies find this file at releases/latest/download/latest.json,
       # so it has to be attached before the draft is lifted: the moment this
