@@ -58,10 +58,17 @@ systemd unit, and starts it. Note the printed token.
 ## 4. Enroll an agent (on any target machine, behind NAT)
 
 ```bash
-remota-agent --relay wss://relay.privum.cloud \
-  --token <ENROLLMENT_TOKEN> \
+REMOTA_TOKEN=<ENROLLMENT_TOKEN> remota-agent --relay wss://relay.privum.cloud \
   --name "servidor-cliente-x"
 ```
+
+Pass the token through the `REMOTA_TOKEN` environment variable rather than `--token`: a
+command-line argument is visible to every local user in `ps`.
+
+The agent only connects to targets on its `--allow` list, whatever the relay asks for. The
+default is `127.0.0.1:22` — that machine's own SSH server. Widen it deliberately, for example
+`--allow 127.0.0.1:22,127.0.0.1:5900` or `--allow 10.0.0.5:3389`; `*` stands for any host or any
+port.
 
 Verify it registered (from a host allowed to reach the relay):
 
@@ -92,9 +99,15 @@ bridges raw bytes — so a TCP service like `sshd` on the target is reachable th
   registered agents and broker a tunnel to an agent's `target_port`. Until per-user auth lands
   (Phase 3) they are gated by source IP in `Caddyfile`, which ships denying everyone — set your
   own allowlist. Agents still reach the relay outbound regardless.
+- **A device ID belongs to the machine that first registered it.** Every agent generates a device
+  key on first run (`/var/lib/remota-agent/device-key`) and presents it when registering. The
+  relay binds the ID to that key and refuses any other, and it refuses an ID that is already
+  online — the shared enrollment token alone does not let one enrolled machine pose as another.
+  The bindings are held in memory and are forgotten when the relay restarts.
+- **The agent, not the caller, decides what a tunnel can reach** — see `--allow` above.
 - **Session tokens are single-use** and consumed when the two legs pair. Reaching the token check
   at all requires the session's UUIDv4 id, which is only ever sent to the app and the agent.
-  A brokered session whose legs never pair is currently kept until the relay restarts.
+  A brokered session whose legs never pair is dropped after 60 seconds.
 - **Enrollment and session tokens are compared in constant time**, so a failed attempt leaks
   neither the secret's contents nor its length. There is **no rate limiting** on the WebSocket
   handshakes yet — put one in front of the relay if it is exposed to the open internet.

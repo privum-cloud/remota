@@ -10,6 +10,7 @@ pub mod session;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
     extract::{
@@ -117,6 +118,13 @@ pub fn validate_enroll_token(value: Option<&str>) -> Result<String, String> {
 
 // ---- control channel ------------------------------------------------------
 
+/// How long an agent may stay silent before the relay considers it gone. The agent sends a
+/// heartbeat every 20 seconds, so this tolerates two missed ones.
+pub const AGENT_SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a brokered session may wait for both legs to pair before it is forgotten.
+pub const UNPAIRED_SESSION_TTL: Duration = Duration::from_secs(60);
+
 async fn agent_control(ws: WebSocketUpgrade, State(st): State<AppState>) -> Response {
     ws.on_upgrade(move |socket| handle_agent_control(socket, st))
 }
@@ -129,9 +137,9 @@ async fn handle_agent_control(socket: WebSocket, st: AppState) {
         Some(Ok(Message::Text(t))) => serde_json::from_str::<AgentMsg>(t.as_str()).ok(),
         _ => None,
     };
-    let (agent_id, name, os, capabilities, token) = match reg {
-        Some(AgentMsg::Register { agent_id, name, os, capabilities, token }) => {
-            (agent_id, name, os, capabilities, token)
+    let (agent_id, name, os, capabilities, token, device_key) = match reg {
+        Some(AgentMsg::Register { agent_id, name, os, capabilities, token, device_key }) => {
+            (agent_id, name, os, capabilities, token, device_key)
         }
         _ => {
             let _ = sink.send(relay_text(&RelayMsg::Error { msg: "expected register".into() })).await;
@@ -145,10 +153,18 @@ async fn handle_agent_control(socket: WebSocket, st: AppState) {
         return;
     }
 
+    // The enrollment token is shared by every enrolled machine, so on its own it would let any
+    // one of them register under another's id and receive the sessions meant for it. The
+    // registry refuses an id that is already online or bound to a different device key.
     let (tx, mut rx) = mpsc::channel::<RelayMsg>(32);
-    st.agents
-        .insert(agent_id.clone(), AgentConn { name, os, capabilities, tx })
-        .await;
+    let conn = AgentConn { name, os, capabilities, tx };
+    let conn_id = match st.agents.register(agent_id.clone(), conn, device_key.as_deref()).await {
+        Ok(id) => id,
+        Err(why) => {
+            let _ = sink.send(relay_text(&RelayMsg::Error { msg: why.to_string() })).await;
+            return;
+        }
+    };
     let _ = sink.send(relay_text(&RelayMsg::Registered { ok: true })).await;
 
     // Writer task: drain the per-agent channel onto the WS sink.
@@ -160,16 +176,19 @@ async fn handle_agent_control(socket: WebSocket, st: AppState) {
         }
     });
 
-    // Reader loop: heartbeats keep presence; any close/error tears the agent down.
-    while let Some(Ok(msg)) = stream.next().await {
-        match msg {
-            Message::Text(_) => { /* Heartbeat — presence implied by a live socket */ }
-            Message::Close(_) => break,
-            _ => {}
+    // Reader loop: heartbeats keep presence; a close, an error or silence tears the agent down.
+    //
+    // Silence has to count. A machine that drops off the network without closing its socket
+    // would otherwise hold its id forever, and now that an online id cannot be registered
+    // again, the real agent could never come back.
+    loop {
+        match tokio::time::timeout(AGENT_SILENCE_TIMEOUT, stream.next()).await {
+            Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+            Ok(Some(Ok(_))) => { /* heartbeat, ping or pong: the agent is alive */ }
         }
     }
 
-    st.agents.remove(&agent_id).await;
+    st.agents.remove(&agent_id, conn_id).await;
     writer.abort();
 }
 
@@ -223,6 +242,15 @@ async fn create_session(
     .await
     .map_err(|_| (StatusCode::BAD_GATEWAY, "agent unreachable".into()))?;
 
+    // A session whose legs never pair must not live for ever: its token would stay valid and
+    // the map would only grow. Pairing removes the entry itself, so this is a no-op then.
+    let sessions = st.sessions.clone();
+    let expired = session_id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(UNPAIRED_SESSION_TTL).await;
+        sessions.lock().await.remove(&expired);
+    });
+
     Ok(Json(OpenResp { session_id, token }))
 }
 
@@ -243,8 +271,7 @@ async fn data_channel(
     // Validate token against the session, but do NOT consume it yet — both legs present it.
     // Reaching the comparison at all requires knowing `id`, a UUIDv4 that only the app and the
     // agent are told, so this is not an oracle on the token; compare in constant time anyway.
-    // NOTE: a brokered session whose legs never pair is never removed from the map — see the
-    // known-limitations list in SECURITY.md.
+    // A brokered session whose legs never pair is dropped after `UNPAIRED_SESSION_TTL`.
     let valid = match st.sessions.lock().await.get(&id) {
         Some(s) => secret_eq(&s.token, &q.token),
         None => false,

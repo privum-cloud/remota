@@ -50,8 +50,14 @@ configuration.
   gated at the reverse proxy by source IP (the shipped `Caddyfile` fails closed). Per-user
   authentication is planned.
 - **No per-device authorization.** An operator who can reach `POST /session` can broker a tunnel to
-  any registered agent's target port; knowing the device ID is enough. A per-device password /
-  accept prompt is planned.
+  any registered agent; knowing the device ID is enough. A per-device password / accept prompt is
+  planned. What the tunnel can reach is decided by the agent's own `--allow` list (by default only
+  that machine's SSH server), not by the caller.
+- **Device-key bindings live in the relay's memory.** The relay binds a device ID to the key the
+  agent first presents and refuses any other key for it, and it refuses to register an ID that is
+  already online. It keeps no state on disk, so a relay restart forgets the bindings: until an
+  agent reconnects, another machine holding the enrollment token could claim its ID. Agents built
+  before device keys existed present none and are not protected by the binding.
 - **SSH host keys are accepted without verification** (no `known_hosts`) — in the app and on the
   jump-host leg. This is a known gap, not a design goal.
 - **The RDP gateway does not validate the Windows host's certificate.** It forwards the server
@@ -59,9 +65,6 @@ configuration.
 - **`export_connections` writes plaintext JSON**, including passwords. It is an explicit, operator
   initiated export.
 - **Vault credentials are held as plain `String` in memory** and are not zeroized on lock.
-- **A brokered relay session whose two legs never pair is kept until the relay restarts.** Its
-  single-use token stays valid, and the session map grows. Reaching it still requires the
-  session's UUIDv4 id, which is only sent to the app and the agent.
 - Attacks that require an attacker who already has local code execution as the user, or a vault
   that is already unlocked, are out of scope.
 

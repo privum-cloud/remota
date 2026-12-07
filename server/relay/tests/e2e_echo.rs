@@ -80,6 +80,34 @@ async fn post_session(addr: SocketAddr, agent_id: &str, target_port: u16) -> Opt
     ))
 }
 
+/// Broker a session, retrying until the agent has registered.
+async fn broker(relay: SocketAddr, agent_id: &str, target_port: u16) -> (String, String) {
+    for _ in 0..100 {
+        if let Some(s) = post_session(relay, agent_id, target_port).await {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("session never brokered (agent {agent_id} did not register)");
+}
+
+/// Open a control connection by hand and send one Register; return the relay's first answer.
+async fn register_raw(relay: SocketAddr, agent_id: &str, device_key: Option<&str>) -> serde_json::Value {
+    let (mut ws, _) = connect_async(format!("ws://{relay}/agent/control")).await.unwrap();
+    let mut reg = serde_json::json!({
+        "type": "register", "agent_id": agent_id, "name": "raw", "os": "linux",
+        "capabilities": ["cli"], "token": TOKEN,
+    });
+    if let Some(key) = device_key {
+        reg["device_key"] = key.into();
+    }
+    ws.send(Message::Text(reg.to_string())).await.unwrap();
+    match ws.next().await {
+        Some(Ok(Message::Text(t))) => serde_json::from_str(&t).unwrap(),
+        other => panic!("expected the relay's answer, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn echo_round_trips_through_relay_and_agent() {
     let relay = spawn_relay().await;
@@ -93,21 +121,14 @@ async fn echo_round_trips_through_relay_and_agent() {
         name: "tester".into(),
         os: "linux".into(),
         capabilities: vec!["cli".into()],
+        device_key: Some("test-device-key".into()),
+        allow: vec![format!("127.0.0.1:{echo_port}").parse().unwrap()],
     };
     tokio::spawn(async move {
         let _ = run_agent(cfg).await;
     });
 
-    // Broker a session — retry until the agent has registered.
-    let mut session = None;
-    for _ in 0..100 {
-        if let Some(s) = post_session(relay, "test-agent", echo_port).await {
-            session = Some(s);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let (session_id, token) = session.expect("session brokered (agent registered)");
+    let (session_id, token) = broker(relay, "test-agent", echo_port).await;
 
     // The app connects to the data channel as the client leg.
     let url = format!("ws://{relay}/data/{session_id}?token={token}&role=client");
@@ -133,4 +154,101 @@ async fn echo_round_trips_through_relay_and_agent() {
     .expect("got an echo frame");
 
     assert_eq!(echoed, b"hello-remota");
+}
+
+/// One enrolled machine must not be able to take over another's id: every enrolled machine
+/// holds the same enrollment token, so the token alone proves nothing about *which* machine.
+#[tokio::test]
+async fn a_second_machine_cannot_register_under_an_id_that_is_online() {
+    let relay = spawn_relay().await;
+    let echo_port = spawn_echo().await;
+
+    let cfg = AgentConfig {
+        relay_base: format!("ws://{relay}"),
+        enroll_token: TOKEN.into(),
+        agent_id: "victim".into(),
+        name: "real".into(),
+        os: "linux".into(),
+        capabilities: vec!["cli".into()],
+        device_key: Some("victims-key".into()),
+        allow: vec![format!("127.0.0.1:{echo_port}").parse().unwrap()],
+    };
+    tokio::spawn(async move {
+        let _ = run_agent(cfg).await;
+    });
+    broker(relay, "victim", echo_port).await; // the real agent is registered
+
+    // Same enrollment token, same id, the impostor's own key.
+    let answer = register_raw(relay, "victim", Some("impostors-key")).await;
+    assert_eq!(answer["type"], "error", "{answer}");
+
+    // Without a key at all, as an agent built before device keys would.
+    let answer = register_raw(relay, "victim", None).await;
+    assert_eq!(answer["type"], "error", "{answer}");
+
+    // The real agent is still the one that answers.
+    let (session_id, token) = broker(relay, "victim", echo_port).await;
+    let url = format!("ws://{relay}/data/{session_id}?token={token}&role=client");
+    let (ws, _) = connect_async(&url).await.expect("client data channel");
+    let (mut tx, mut rx) = ws.split();
+    tx.send(Message::Binary(b"still-me".to_vec())).await.unwrap();
+    let echoed = tokio::time::timeout(Duration::from_secs(5), rx.next())
+        .await
+        .expect("did not time out");
+    assert_eq!(echoed.unwrap().unwrap().into_data(), b"still-me");
+}
+
+/// The agent decides what is reachable through it. A target outside its allow list must never
+/// be connected to, and the operator's side must be told promptly rather than left waiting.
+#[tokio::test]
+async fn the_agent_refuses_a_target_outside_its_allow_list() {
+    let relay = spawn_relay().await;
+    let allowed_port = spawn_echo().await;
+
+    // A service the agent's owner did not offer. It records whether anything connects.
+    let forbidden = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let forbidden_port = forbidden.local_addr().unwrap().port();
+    let (touched_tx, mut touched_rx) = tokio::sync::mpsc::channel::<()>(1);
+    tokio::spawn(async move {
+        if forbidden.accept().await.is_ok() {
+            let _ = touched_tx.send(()).await;
+        }
+    });
+
+    let cfg = AgentConfig {
+        relay_base: format!("ws://{relay}"),
+        enroll_token: TOKEN.into(),
+        agent_id: "fenced".into(),
+        name: "fenced".into(),
+        os: "linux".into(),
+        capabilities: vec!["cli".into()],
+        device_key: None,
+        allow: vec![format!("127.0.0.1:{allowed_port}").parse().unwrap()],
+    };
+    tokio::spawn(async move {
+        let _ = run_agent(cfg).await;
+    });
+
+    let (session_id, token) = broker(relay, "fenced", forbidden_port).await;
+    let url = format!("ws://{relay}/data/{session_id}?token={token}&role=client");
+    let (ws, _) = connect_async(&url).await.expect("client data channel");
+    let (mut tx, mut rx) = ws.split();
+    let _ = tx.send(Message::Binary(b"let-me-in".to_vec())).await;
+
+    // The client leg ends well inside the relay's 30 s pairing timeout, with no payload.
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.next().await {
+                Some(Ok(Message::Binary(d))) => panic!("got data through a refused target: {d:?}"),
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the refused session should be closed promptly");
+
+    // And nothing ever reached the forbidden service.
+    let touched = tokio::time::timeout(Duration::from_millis(300), touched_rx.recv()).await;
+    assert!(touched.is_err(), "the agent connected to a target outside its allow list");
 }
