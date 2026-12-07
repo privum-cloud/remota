@@ -1,0 +1,28 @@
+# Version and security updates. Each ecosystem gets its own PRs so a dependency bump never
+# rides along with something else, and the actions used by CI and by the signing workflow are
+# kept current even though they are pinned to a commit.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # The relay and the agent are a separate workspace with their own lockfile.
+  - package-ecosystem: cargo
+    directory: /server
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
