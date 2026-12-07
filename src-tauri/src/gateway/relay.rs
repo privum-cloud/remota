@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message as TMessage;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use crate::gateway::tunnel::AsyncStream;
+use crate::gateway::{with_timeout, CONNECT_TIMEOUT};
 use crate::model::Relay;
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
@@ -41,9 +42,12 @@ pub async fn connect_relay(
         session_id,
         token
     );
-    let (ws, _) = connect_async(&data_url)
-        .await
-        .map_err(|e| format!("relay data channel for session {session_id}: {e}"))?;
+    let (ws, _) = with_timeout(
+        CONNECT_TIMEOUT,
+        format!("relay data channel for session {session_id}"),
+        connect_async(&data_url),
+    )
+    .await?;
 
     // 3) Ponte wss <-> duplex; devolve a metade `near` como stream.
     let (near, far) = tokio::io::duplex(64 * 1024);
@@ -72,17 +76,20 @@ async fn broker_session(
         body
     );
 
-    let raw = if tls {
-        let mut stream = tls_connect(&host, port).await?;
-        stream.write_all(req.as_bytes()).await?;
-        stream.flush().await?;
-        read_http_response(&mut stream).await?
-    } else {
-        let mut stream = TcpStream::connect((host.as_str(), port)).await?;
-        stream.write_all(req.as_bytes()).await?;
-        stream.flush().await?;
-        read_http_response(&mut stream).await?
+    let exchange = async {
+        if tls {
+            let mut stream = tls_connect(&host, port).await?;
+            stream.write_all(req.as_bytes()).await?;
+            stream.flush().await?;
+            read_http_response(&mut stream).await
+        } else {
+            let mut stream = TcpStream::connect((host.as_str(), port)).await?;
+            stream.write_all(req.as_bytes()).await?;
+            stream.flush().await?;
+            read_http_response(&mut stream).await
+        }
     };
+    let raw = with_timeout(CONNECT_TIMEOUT, "relay POST /session", exchange).await?;
 
     parse_session_response(&raw)
         .map_err(|e| -> BoxErr { format!("could not reach agent '{}' via relay: {e}", relay.agent_id).into() })

@@ -4,6 +4,7 @@ use russh::client::{self, Config, Handle, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::gateway::{with_timeout, CONNECT_TIMEOUT};
 use crate::model::Gateway;
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
@@ -32,7 +33,12 @@ pub fn split_host_port(target: &str) -> (String, u16) {
 pub async fn connect_jump(gw: &Gateway) -> Result<Handle<AcceptAllHandler>, BoxErr> {
     let config = Arc::new(Config::default());
     let port = gw.port.unwrap_or(22);
-    let mut jump = client::connect(config, (gw.host.as_str(), port), AcceptAllHandler).await?;
+    let mut jump = with_timeout(
+        CONNECT_TIMEOUT,
+        format!("SSH connect to jump host {}:{port}", gw.host),
+        client::connect(config, (gw.host.as_str(), port), AcceptAllHandler),
+    )
+    .await?;
     let user = gw.username.clone().unwrap_or_default();
     let ok = if let Some(kp) = &gw.key_path {
         let key = russh::keys::load_secret_key(kp, None)
@@ -57,7 +63,12 @@ pub async fn connect_target(
 ) -> Result<(Box<dyn AsyncStream>, Option<Handle<AcceptAllHandler>>), BoxErr> {
     match gateway {
         None => {
-            let tcp = tokio::net::TcpStream::connect(target).await?;
+            let tcp = with_timeout(
+                CONNECT_TIMEOUT,
+                format!("TCP connect to {target}"),
+                tokio::net::TcpStream::connect(target),
+            )
+            .await?;
             Ok((Box::new(tcp), None))
         }
         Some(gw) => {
