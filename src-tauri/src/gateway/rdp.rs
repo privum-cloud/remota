@@ -20,6 +20,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
+use crate::gateway::tunnel::{join_host_port, split_host_port};
 use crate::gateway::{with_timeout, SessionRegistry, SessionSpec, CONNECT_TIMEOUT};
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
@@ -44,7 +45,7 @@ async fn run(socket: WebSocket, id: &str, registry: &SessionRegistry) -> Result<
     };
 
     // 2) TCP + X.224 negotiation, then 3) TLS upgrade + capture the cert chain.
-    let (host, port) = split_host_port(&destination);
+    let (host, port) = split_host_port(&destination, 3389);
     let (tls, x224_resp, certs) = match negotiate_and_tls(&x224_req, &host, port).await {
         Ok(v) => v,
         Err(e) => {
@@ -61,7 +62,7 @@ async fn run(socket: WebSocket, id: &str, registry: &SessionRegistry) -> Result<
     };
 
     // 4) RDCleanPath response: X.224 confirm + server cert chain + resolved address.
-    let resp = RDCleanPathPdu::new_response(format!("{host}:{port}"), x224_resp, certs)
+    let resp = RDCleanPathPdu::new_response(join_host_port(&host, port), x224_resp, certs)
         .map_err(|e| format!("build RDCleanPath response: {e}"))?;
     let resp_der = resp.to_der().map_err(|e| format!("encode RDCleanPath response: {e}"))?;
     ws_tx.send(Message::Binary(resp_der.into())).await?;
@@ -200,13 +201,6 @@ async fn read_tpkt(tcp: &mut TcpStream) -> Result<Vec<u8>, BoxErr> {
     Ok(out)
 }
 
-fn split_host_port(target: &str) -> (String, u16) {
-    match target.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(3389)),
-        None => (target.to_string(), 3389),
-    }
-}
-
 fn server_name_for(host: &str) -> Result<rustls::pki_types::ServerName<'static>, BoxErr> {
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         Ok(rustls::pki_types::ServerName::IpAddress(ip.into()))
@@ -272,7 +266,7 @@ mod tests {
     #[ignore]
     async fn x224_tls_and_cert_capture() {
         let target = std::env::var("RDP_TARGET").expect("RDP_TARGET=host:port");
-        let (host, port) = split_host_port(&target);
+        let (host, port) = split_host_port(&target, 3389);
 
         // Minimal X.224 Connection Request asking for TLS + CredSSP (PROTOCOL_SSL | HYBRID).
         let x224_cr: [u8; 19] = [
