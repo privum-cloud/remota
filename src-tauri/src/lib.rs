@@ -50,6 +50,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::open_session,
+            commands::take_session_error,
             commands::unlock_vault,
             commands::lock_vault,
             commands::vault_exists,

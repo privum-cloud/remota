@@ -81,7 +81,7 @@ async fn rdp_handler(
     State(registry): State<Arc<SessionRegistry>>,
 ) -> Response {
     match registry.consume(&id, &q.token) {
-        Some(spec) => ws.on_upgrade(move |socket| crate::gateway::rdp::proxy_rdp(socket, spec)),
+        Some(spec) => ws.on_upgrade(move |socket| crate::gateway::rdp::proxy_rdp(socket, spec, registry)),
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
@@ -209,6 +209,44 @@ mod tests {
             TMessage::Text(t) => assert!(!t.is_empty(), "error text frame should be non-empty"),
             other => panic!("expected a Text error frame before close, got {other:?}"),
         }
+    }
+
+    /// An RDP session that fails before the relay (here: dead port) must still send the
+    /// client a general-error PDU, and park a message naming the stage that failed so
+    /// the tab can show more than "general error (code 1)". It is readable exactly once.
+    #[tokio::test]
+    async fn rdp_records_failure_message_on_connect_failure() {
+        use ironrdp_rdcleanpath::{RDCleanPath, RDCleanPathPdu};
+        use std::time::Duration;
+
+        let reg = Arc::new(SessionRegistry::new());
+        let spec = reg.create("127.0.0.1:1".into(), SessionKind::RdpRdcleanpath);
+        let port = start(reg.clone()).await;
+        let url = format!("ws://127.0.0.1:{port}/rdp/{}?token={}", spec.id, spec.token);
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+
+        // Minimal X.224 Connection Request (TLS + CredSSP), as in the ignored live test in rdp.rs.
+        let x224_cr = vec![
+            0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08,
+            0x00, 0x03, 0x00, 0x00, 0x00,
+        ];
+        let req = RDCleanPathPdu::new_request(x224_cr, "127.0.0.1:1".into(), "remota".into(), None)
+            .unwrap()
+            .to_der()
+            .unwrap();
+        ws.send(TMessage::Binary(req)).await.unwrap();
+
+        let first = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for the error PDU")
+            .expect("socket closed with no frame")
+            .expect("ws error");
+        let pdu = RDCleanPathPdu::from_der(&first.into_data()).expect("a DER RDCleanPath PDU");
+        assert!(matches!(pdu.into_enum().unwrap(), RDCleanPath::GeneralErr(_)));
+
+        let msg = reg.take_error(&spec.id).expect("a recorded failure message");
+        assert!(msg.contains("TCP connect to 127.0.0.1:1"), "unexpected message: {msg}");
+        assert_eq!(reg.take_error(&spec.id), None, "the message is returned only once");
     }
 
     /// Prova (vivo) o fix do tamanho do PTY: o remoto vê as dimensões pedidas no `?cols=&rows=`

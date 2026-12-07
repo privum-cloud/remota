@@ -20,17 +20,17 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
-use crate::gateway::SessionSpec;
+use crate::gateway::{SessionRegistry, SessionSpec};
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
-pub async fn proxy_rdp(socket: WebSocket, _spec: SessionSpec) {
-    if let Err(e) = run(socket).await {
+pub async fn proxy_rdp(socket: WebSocket, spec: SessionSpec, registry: Arc<SessionRegistry>) {
+    if let Err(e) = run(socket, &spec.id, &registry).await {
         eprintln!("rdp proxy error: {e}");
     }
 }
 
-async fn run(socket: WebSocket) -> Result<(), BoxErr> {
+async fn run(socket: WebSocket, id: &str, registry: &SessionRegistry) -> Result<(), BoxErr> {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // 1) Read the RDCleanPath request (DER) from the WS and extract destination + X.224.
@@ -48,6 +48,9 @@ async fn run(socket: WebSocket) -> Result<(), BoxErr> {
     let (tls, x224_resp, certs) = match negotiate_and_tls(&x224_req, &host, port).await {
         Ok(v) => v,
         Err(e) => {
+            // The RDCleanPath error PDU cannot carry text, so the real reason is parked in
+            // the registry (before the PDU goes out) for the UI to fetch by session id.
+            registry.record_error(id, e.to_string());
             // Best-effort: tell the client it was a connection/negotiation problem.
             let err = RDCleanPathPdu::new_general_error();
             if let Ok(der) = err.to_der() {
@@ -74,9 +77,15 @@ async fn negotiate_and_tls(
     host: &str,
     port: u16,
 ) -> Result<(TlsStream<TcpStream>, Vec<u8>, Vec<Vec<u8>>), BoxErr> {
-    let mut tcp = TcpStream::connect((host, port)).await?;
-    tcp.write_all(x224_req).await?;
-    let x224_resp = read_tpkt(&mut tcp).await?;
+    let mut tcp = TcpStream::connect((host, port))
+        .await
+        .map_err(|e| format!("TCP connect to {host}:{port} failed: {e}"))?;
+    let x224_resp = async {
+        tcp.write_all(x224_req).await?;
+        read_tpkt(&mut tcp).await
+    }
+    .await
+    .map_err(|e| format!("{host}:{port} did not answer the RDP negotiation (is this an RDP port?): {e}"))?;
 
     // rustls 0.23 needs the process-default provider (ring) — shared with the relay client.
     crate::gateway::relay::ensure_crypto_provider();
@@ -85,7 +94,15 @@ async fn negotiate_and_tls(
         .with_custom_certificate_verifier(Arc::new(AcceptAllServerCert))
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));
-    let tls = connector.connect(server_name_for(host)?, tcp).await?;
+    let tls = connector
+        .connect(server_name_for(host)?, tcp)
+        .await
+        .map_err(|e| {
+            format!(
+                "TLS handshake with {host}:{port} failed: {e}. Hosts that only offer TLS 1.0/1.1 \
+                 or legacy cipher suites, such as Windows 7 or Server 2008 R2, are not supported."
+            )
+        })?;
 
     let certs = tls
         .get_ref()

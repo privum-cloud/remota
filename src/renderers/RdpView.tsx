@@ -11,6 +11,7 @@ import init, {
   type Session,
 } from "ironrdp-wasm";
 import { clipRead, clipWrite } from "../lib/clipboard";
+import { vaultApi } from "../lib/vaultApi";
 
 type Props = {
   proxyUrl: string; // ws:// do gateway, rota /rdp/{id}?token=…
@@ -230,7 +231,7 @@ export function RdpView({ proxyUrl, destination, username, password, domain, onC
         .run()
         .then(() => { if (!cancelled) onClosed?.(); })
         .catch(() => { if (!cancelled) onClosed?.(); });
-    })().catch((e) => {
+    })().catch(async (e) => {
       if (cancelled) return;
       // IronError traz backtrace()/message legível — evita "[object Object]".
       const anyE = e as { backtrace?: () => string; message?: string } | undefined;
@@ -240,6 +241,16 @@ export function RdpView({ proxyUrl, destination, username, password, domain, onC
       } catch {
         msg = String(e);
       }
+      // The proxy cannot put text in the RDCleanPath error PDU; it parks the real reason
+      // under the session id, which is the last path segment of the proxy URL.
+      try {
+        const id = new URL(proxyUrl).pathname.split("/").pop();
+        const detail = id ? await vaultApi.takeSessionError(id) : null;
+        if (detail) msg = `${detail} (${msg})`;
+      } catch {
+        /* keep the generic message */
+      }
+      if (cancelled) return;
       setErr(msg);
       onClosed?.();
     });
