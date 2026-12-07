@@ -19,6 +19,9 @@ use crate::model::Relay;
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
+/// Largest relay response body we accept; `{"session_id","token"}` is ~100 bytes.
+const MAX_RESPONSE_BODY: usize = 64 * 1024;
+
 /// Garante um CryptoProvider default (ring) para o rustls 0.23. Idempotente.
 pub fn ensure_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -63,12 +66,7 @@ async fn broker_session(
 ) -> Result<(String, String), BoxErr> {
     let (tls, host, port) = parse_relay_base(&relay.url)?;
 
-    let body = format!(
-        "{{\"agent_id\":\"{}\",\"target_host\":\"{}\",\"target_port\":{}}}",
-        json_escape(&relay.agent_id),
-        json_escape(target_host),
-        target_port
-    );
+    let body = session_request_body(&relay.agent_id, target_host, target_port);
     let req = format!(
         "POST /session HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -137,7 +135,11 @@ where
     };
 
     let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let want = header_end + content_length(&headers);
+    let body_len = content_length(&headers);
+    if body_len > MAX_RESPONSE_BODY {
+        return Err(format!("relay response body too large ({body_len} bytes)").into());
+    }
+    let want = header_end + body_len;
     while buf.len() < want {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
@@ -248,8 +250,10 @@ fn parse_relay_base(url: &str) -> Result<(bool, String, u16), BoxErr> {
 
 fn content_length(headers: &str) -> usize {
     for line in headers.lines() {
-        if let Some(v) = line.strip_prefix("Content-Length:").or_else(|| line.strip_prefix("content-length:")) {
-            return v.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                return value.trim().parse().unwrap_or(0);
+            }
         }
     }
     0
@@ -259,8 +263,13 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn json_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+fn session_request_body(agent_id: &str, target_host: &str, target_port: u16) -> String {
+    serde_json::json!({
+        "agent_id": agent_id,
+        "target_host": target_host,
+        "target_port": target_port,
+    })
+    .to_string()
 }
 
 #[cfg(test)]
@@ -279,6 +288,29 @@ mod tests {
     fn content_length_parses() {
         assert_eq!(content_length("HTTP/1.1 200 OK\r\nContent-Length: 42\r\n"), 42);
         assert_eq!(content_length("HTTP/1.1 200 OK\r\n"), 0);
+    }
+
+    #[test]
+    fn content_length_is_case_insensitive() {
+        for h in ["content-length: 7", "CONTENT-LENGTH:7", "Content-length :  7 "] {
+            assert_eq!(content_length(&format!("HTTP/1.1 200 OK\r\n{h}\r\n\r\n")), 7, "{h}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_http_response_refuses_oversized_body() {
+        let mut raw: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\n\r\n";
+        let err = read_http_response(&mut raw).await.unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    #[test]
+    fn session_request_body_escapes_everything() {
+        let body = session_request_body("a\"b\\c\n\u{1}", "h\td", 22);
+        let v: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
+        assert_eq!(v["agent_id"], "a\"b\\c\n\u{1}");
+        assert_eq!(v["target_host"], "h\td");
+        assert_eq!(v["target_port"], 22);
     }
 
     #[test]
