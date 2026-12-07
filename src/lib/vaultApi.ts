@@ -107,6 +107,8 @@ export const vaultApi = {
     invoke<{ connections: number; message: string }>("export_connections_encrypted", { path, password }),
   importRemotaJson: (path: string, password?: string) =>
     invoke<{ connections: number; message: string }>("import_remota_json", { path, password }),
+  /** Why an RDP session failed before relaying (the RDCleanPath error PDU carries no text). Single read. */
+  takeSessionError: (id: string) => invoke<string | null>("take_session_error", { id }),
   updatePolicy: () => invoke<UpdatePolicy>("update_policy"),
   setUpdateCheck: (enabled: boolean) => invoke<boolean>("set_update_check", { enabled }),
 };

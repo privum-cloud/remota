@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -26,9 +26,15 @@ pub struct SessionSpec {
     pub relay: Option<crate::model::Relay>,
 }
 
+/// How many unread failure messages are kept; the oldest is dropped beyond this.
+const MAX_RECORDED_ERRORS: usize = 32;
+
 #[derive(Default)]
 pub struct SessionRegistry {
     sessions: Mutex<HashMap<String, SessionSpec>>,
+    /// Human-readable failure per session id, for transports (RDP) whose wire
+    /// protocol cannot carry free text. Read once, bounded.
+    errors: Mutex<VecDeque<(String, String)>>,
 }
 
 impl SessionRegistry {
@@ -77,6 +83,23 @@ impl SessionRegistry {
             _ => None,
         }
     }
+
+    /// Remembers why session `id` failed, for the UI to fetch with [`take_error`](Self::take_error).
+    pub fn record_error(&self, id: &str, message: String) {
+        let mut errors = self.errors.lock().unwrap();
+        errors.retain(|(i, _)| i != id);
+        if errors.len() >= MAX_RECORDED_ERRORS {
+            errors.pop_front();
+        }
+        errors.push_back((id.to_string(), message));
+    }
+
+    /// Returns and forgets the failure recorded for `id` (single read).
+    pub fn take_error(&self, id: &str) -> Option<String> {
+        let mut errors = self.errors.lock().unwrap();
+        let pos = errors.iter().position(|(i, _)| i == id)?;
+        errors.remove(pos).map(|(_, m)| m)
+    }
 }
 
 #[cfg(test)]
@@ -106,5 +129,25 @@ mod tests {
         let reg = SessionRegistry::new();
         let s = reg.create("host:23".into(), SessionKind::RawTcp);
         assert!(reg.consume(&s.id, "token-errado").is_none());
+    }
+
+    #[test]
+    fn recorded_error_is_returned_once() {
+        let reg = SessionRegistry::new();
+        reg.record_error("a", "boom".into());
+        assert_eq!(reg.take_error("a").as_deref(), Some("boom"));
+        assert_eq!(reg.take_error("a"), None);
+        assert_eq!(reg.take_error("unknown"), None);
+    }
+
+    #[test]
+    fn recorded_errors_are_bounded() {
+        let reg = SessionRegistry::new();
+        for i in 0..MAX_RECORDED_ERRORS + 5 {
+            reg.record_error(&format!("s{i}"), "x".into());
+        }
+        assert_eq!(reg.errors.lock().unwrap().len(), MAX_RECORDED_ERRORS);
+        assert_eq!(reg.take_error("s0"), None, "oldest entries are dropped");
+        assert!(reg.take_error(&format!("s{}", MAX_RECORDED_ERRORS + 4)).is_some());
     }
 }

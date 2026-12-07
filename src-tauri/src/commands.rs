@@ -60,6 +60,12 @@ pub fn open_session(
     }
 }
 
+/// The human-readable reason an RDP session failed (single read); `None` if none was recorded.
+#[tauri::command]
+pub fn take_session_error(state: State<AppState>, id: String) -> Option<String> {
+    state.registry.take_error(&id)
+}
+
 #[tauri::command]
 pub fn unlock_vault(state: State<AppState>, password: String) -> Result<(), VaultError> {
     state.vault.unlock(&password)
