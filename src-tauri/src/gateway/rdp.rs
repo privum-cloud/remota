@@ -10,6 +10,7 @@
 //! the server cert chain and the resolved address; after that it's a raw byte relay.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::stream::SplitStream;
@@ -46,7 +47,7 @@ async fn run(socket: WebSocket, id: &str, registry: &SessionRegistry) -> Result<
 
     // 2) TCP + X.224 negotiation, then 3) TLS upgrade + capture the cert chain.
     let (host, port) = split_host_port(&destination, 3389);
-    let (tls, x224_resp, certs) = match negotiate_and_tls(&x224_req, &host, port).await {
+    let (tls, x224_resp, certs) = match negotiate_and_tls(&x224_req, &host, port, CONNECT_TIMEOUT).await {
         Ok(v) => v,
         Err(e) => {
             // The RDCleanPath error PDU cannot carry text, so the real reason is parked in
@@ -77,18 +78,24 @@ async fn negotiate_and_tls(
     x224_req: &[u8],
     host: &str,
     port: u16,
+    // Applied to each stage on its own: a host that accepts the TCP connection and then says
+    // nothing would otherwise leave the tab waiting forever.
+    limit: Duration,
 ) -> Result<(TlsStream<TcpStream>, Vec<u8>, Vec<Vec<u8>>), BoxErr> {
     let mut tcp = with_timeout(
-        CONNECT_TIMEOUT,
+        limit,
         format!("TCP connect to {host}:{port}"),
         TcpStream::connect((host, port)),
     )
     .await?;
-    let x224_resp = async {
+    let x224_resp = tokio::time::timeout(limit, async {
         tcp.write_all(x224_req).await?;
         read_tpkt(&mut tcp).await
-    }
+    })
     .await
+    .map_err(|_| {
+        format!("{host}:{port} accepted the connection but did not answer the RDP negotiation within {limit:?} (is this an RDP port?)")
+    })?
     .map_err(|e| format!("{host}:{port} did not answer the RDP negotiation (is this an RDP port?): {e}"))?;
 
     // rustls 0.23 needs the process-default provider (ring) — shared with the relay client.
@@ -98,9 +105,9 @@ async fn negotiate_and_tls(
         .with_custom_certificate_verifier(Arc::new(AcceptAllServerCert))
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));
-    let tls = connector
-        .connect(server_name_for(host)?, tcp)
+    let tls = tokio::time::timeout(limit, connector.connect(server_name_for(host)?, tcp))
         .await
+        .map_err(|_| format!("TLS handshake with {host}:{port} timed out after {limit:?}"))?
         .map_err(|e| {
             format!(
                 "TLS handshake with {host}:{port} failed: {e}. Hosts that only offer TLS 1.0/1.1 \
@@ -259,6 +266,27 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAllServerCert {
 mod tests {
     use super::*;
 
+    /// A host that accepts the TCP connection and then stays silent (a firewall tarpit, or a
+    /// port that is not RDP) must end in an error naming that stage, not in a tab that hangs.
+    #[tokio::test]
+    async fn a_host_that_accepts_and_stays_silent_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+            drop(sock);
+        });
+
+        let Err(err) =
+            negotiate_and_tls(&[0x03, 0x00, 0x00, 0x04], "127.0.0.1", port, Duration::from_millis(100)).await
+        else {
+            panic!("a silent host cannot have completed the negotiation");
+        };
+        let err = err.to_string();
+        assert!(err.contains("did not answer the RDP negotiation within 100ms"), "{err}");
+    }
+
     /// Live check of the hard part (X.224 negotiation + TLS + cert capture) against a real
     /// Windows RDP host. Run with:
     ///   RDP_TARGET=192.168.1.143:3389 cargo test -p remota gateway::rdp::tests::x224_tls -- --ignored --nocapture
@@ -275,7 +303,7 @@ mod tests {
             0x01, 0x00, 0x08, 0x00, 0x03, 0x00, 0x00, 0x00, // RDP Neg Req: requestedProtocols = 0x03
         ];
 
-        let (_tls, x224_resp, certs) = negotiate_and_tls(&x224_cr, &host, port)
+        let (_tls, x224_resp, certs) = negotiate_and_tls(&x224_cr, &host, port, CONNECT_TIMEOUT)
             .await
             .expect("negotiate + TLS to the RDP host");
 
