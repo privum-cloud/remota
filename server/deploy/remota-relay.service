@@ -1,6 +1,6 @@
 [Unit]
 Description=Remota relay (self-hosted remote-access broker)
-Documentation=https://github.com/privum/remota
+Documentation=https://github.com/privum-cloud/remota
 After=network-online.target
 Wants=network-online.target
 
