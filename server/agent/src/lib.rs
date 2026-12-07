@@ -121,7 +121,7 @@ pub async fn run_agent(cfg: AgentConfig) -> Result<()> {
         token: cfg.enroll_token.clone(),
         device_key: cfg.device_key.clone(),
     };
-    tx.send(TMessage::Text(serde_json::to_string(&reg)?)).await?;
+    tx.send(TMessage::Text(serde_json::to_string(&reg)?.into())).await?;
 
     // Expect a Registered ack.
     match rx.next().await {
@@ -140,7 +140,7 @@ pub async fn run_agent(cfg: AgentConfig) -> Result<()> {
         loop {
             iv.tick().await;
             let hb = serde_json::to_string(&AgentMsg::Heartbeat).unwrap();
-            if tx.send(TMessage::Text(hb)).await.is_err() {
+            if tx.send(TMessage::Text(hb.into())).await.is_err() {
                 break;
             }
         }
@@ -240,7 +240,7 @@ async fn bridge_ws_tcp(ws: DataWs, tcp: TcpStream) {
             match tcp_rd.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => {
-                    if ws_tx.send(TMessage::Binary(buf[..n].to_vec())).await.is_err() {
+                    if ws_tx.send(TMessage::Binary(buf[..n].to_vec().into())).await.is_err() {
                         break;
                     }
                 }
