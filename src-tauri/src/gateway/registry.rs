@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,20 +27,44 @@ pub struct SessionSpec {
     pub relay: Option<crate::model::Relay>,
 }
 
+/// How long a minted session may wait for the renderer to connect. The spec holds
+/// credentials, so an abandoned one must not live forever.
+const SESSION_TTL: Duration = Duration::from_secs(60);
+
 /// How many unread failure messages are kept; the oldest is dropped beyond this.
 const MAX_RECORDED_ERRORS: usize = 32;
 
-#[derive(Default)]
+struct Entry {
+    spec: SessionSpec,
+    created: Instant,
+}
+
 pub struct SessionRegistry {
-    sessions: Mutex<HashMap<String, SessionSpec>>,
+    sessions: Mutex<HashMap<String, Entry>>,
+    ttl: Duration,
     /// Human-readable failure per session id, for transports (RDP) whose wire
     /// protocol cannot carry free text. Read once, bounded.
     errors: Mutex<VecDeque<(String, String)>>,
 }
 
+impl Default for SessionRegistry {
+    fn default() -> Self {
+        Self {
+            sessions: Mutex::default(),
+            ttl: SESSION_TTL,
+            errors: Mutex::default(),
+        }
+    }
+}
+
 impl SessionRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    fn with_ttl(ttl: Duration) -> Self {
+        Self { ttl, ..Self::default() }
     }
 
     pub fn create(&self, target: String, kind: SessionKind) -> SessionSpec {
@@ -68,18 +93,22 @@ impl SessionRegistry {
             gateway,
             relay,
         };
-        self.sessions
-            .lock()
-            .unwrap()
-            .insert(spec.id.clone(), spec.clone());
+        let mut map = self.sessions.lock().unwrap();
+        // Drop sessions nobody connected to in time (and their credentials).
+        map.retain(|_, e| e.created.elapsed() <= self.ttl);
+        map.insert(spec.id.clone(), Entry { spec: spec.clone(), created: Instant::now() });
         spec
     }
 
     /// Valida id+token e **remove** a sessão (uso único). `None` se não casar.
     pub fn consume(&self, id: &str, token: &str) -> Option<SessionSpec> {
         let mut map = self.sessions.lock().unwrap();
+        if map.get(id)?.created.elapsed() > self.ttl {
+            map.remove(id);
+            return None;
+        }
         match map.get(id) {
-            Some(s) if s.token == token => map.remove(id),
+            Some(e) if e.spec.token == token => map.remove(id).map(|e| e.spec),
             _ => None,
         }
     }
@@ -129,6 +158,25 @@ mod tests {
         let reg = SessionRegistry::new();
         let s = reg.create("host:23".into(), SessionKind::RawTcp);
         assert!(reg.consume(&s.id, "token-errado").is_none());
+    }
+
+    #[test]
+    fn consume_refuses_and_drops_an_expired_session() {
+        let reg = SessionRegistry::with_ttl(Duration::from_millis(20));
+        let s = reg.create("host:22".into(), SessionKind::Ssh);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(reg.consume(&s.id, &s.token).is_none(), "expired session must be refused");
+        assert!(reg.sessions.lock().unwrap().is_empty(), "and dropped");
+    }
+
+    #[test]
+    fn create_purges_expired_sessions() {
+        let reg = SessionRegistry::with_ttl(Duration::from_millis(20));
+        reg.create("a:22".into(), SessionKind::Ssh);
+        std::thread::sleep(Duration::from_millis(60));
+        let fresh = reg.create("b:22".into(), SessionKind::Ssh);
+        assert_eq!(reg.sessions.lock().unwrap().len(), 1);
+        assert!(reg.consume(&fresh.id, &fresh.token).is_some(), "a fresh session still works");
     }
 
     #[test]
