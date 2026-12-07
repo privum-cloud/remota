@@ -32,13 +32,13 @@ async fn main() -> anyhow::Result<()> {
     let (mut tx, mut rx) = ws.split();
 
     let payload = b"hello-remota-public".to_vec();
-    tx.send(Message::Binary(payload.clone())).await?;
+    tx.send(Message::Binary(payload.clone().into())).await?;
 
     let got = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         while let Some(Ok(msg)) = rx.next().await {
             match msg {
-                Message::Binary(d) => return Some(d),
-                Message::Text(t) => return Some(t.into_bytes()),
+                Message::Binary(d) => return Some(d.to_vec()),
+                Message::Text(t) => return Some(t.as_bytes().to_vec()),
                 _ => {}
             }
         }

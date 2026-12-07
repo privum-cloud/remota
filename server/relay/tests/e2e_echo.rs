@@ -101,7 +101,7 @@ async fn register_raw(relay: SocketAddr, agent_id: &str, device_key: Option<&str
     if let Some(key) = device_key {
         reg["device_key"] = key.into();
     }
-    ws.send(Message::Text(reg.to_string())).await.unwrap();
+    ws.send(Message::Text(reg.to_string().into())).await.unwrap();
     match ws.next().await {
         Some(Ok(Message::Text(t))) => serde_json::from_str(&t).unwrap(),
         other => panic!("expected the relay's answer, got {other:?}"),
@@ -135,15 +135,15 @@ async fn echo_round_trips_through_relay_and_agent() {
     let (ws, _) = connect_async(&url).await.expect("client data channel");
     let (mut tx, mut rx) = ws.split();
 
-    tx.send(Message::Binary(b"hello-remota".to_vec()))
+    tx.send(Message::Binary(b"hello-remota".to_vec().into()))
         .await
         .expect("send payload");
 
     let echoed = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(msg)) = rx.next().await {
             match msg {
-                Message::Binary(d) => return Some(d),
-                Message::Text(t) => return Some(t.into_bytes()),
+                Message::Binary(d) => return Some(d.to_vec()),
+                Message::Text(t) => return Some(t.as_bytes().to_vec()),
                 _ => {}
             }
         }
@@ -191,11 +191,11 @@ async fn a_second_machine_cannot_register_under_an_id_that_is_online() {
     let url = format!("ws://{relay}/data/{session_id}?token={token}&role=client");
     let (ws, _) = connect_async(&url).await.expect("client data channel");
     let (mut tx, mut rx) = ws.split();
-    tx.send(Message::Binary(b"still-me".to_vec())).await.unwrap();
+    tx.send(Message::Binary(b"still-me".to_vec().into())).await.unwrap();
     let echoed = tokio::time::timeout(Duration::from_secs(5), rx.next())
         .await
         .expect("did not time out");
-    assert_eq!(echoed.unwrap().unwrap().into_data(), b"still-me");
+    assert_eq!(echoed.unwrap().unwrap().into_data().to_vec(), b"still-me");
 }
 
 /// The agent decides what is reachable through it. A target outside its allow list must never
@@ -233,7 +233,7 @@ async fn the_agent_refuses_a_target_outside_its_allow_list() {
     let url = format!("ws://{relay}/data/{session_id}?token={token}&role=client");
     let (ws, _) = connect_async(&url).await.expect("client data channel");
     let (mut tx, mut rx) = ws.split();
-    let _ = tx.send(Message::Binary(b"let-me-in".to_vec())).await;
+    let _ = tx.send(Message::Binary(b"let-me-in".to_vec().into())).await;
 
     // The client leg ends well inside the relay's 30 s pairing timeout, with no payload.
     let ended = tokio::time::timeout(Duration::from_secs(5), async {
