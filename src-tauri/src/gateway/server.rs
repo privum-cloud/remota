@@ -166,6 +166,33 @@ mod tests {
         assert_eq!(got.into_data(), b"ola-mundo");
     }
 
+    /// The frontend sends bracketed IPv6 targets (`[::1]:port`); the direct path must reach them.
+    #[tokio::test]
+    async fn raw_tcp_bridge_reaches_bracketed_ipv6_target() {
+        let Ok(echo) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return; // no IPv6 loopback on this machine
+        };
+        let echo_port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = echo.accept().await.unwrap();
+            let (mut r, mut w) = sock.split();
+            tokio::io::copy(&mut r, &mut w).await.ok();
+        });
+
+        let reg = Arc::new(SessionRegistry::new());
+        let spec = reg.create(format!("[::1]:{echo_port}"), SessionKind::RawTcp);
+        let port = start(reg.clone()).await;
+        let url = format!("ws://127.0.0.1:{port}/session/{}?token={}", spec.id, spec.token);
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        ws.send(TMessage::Binary(b"v6".to_vec())).await.unwrap();
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out: the bridge never reached the IPv6 target")
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.into_data(), b"v6");
+    }
+
     #[tokio::test]
     async fn rejects_invalid_token() {
         let reg = Arc::new(SessionRegistry::new());

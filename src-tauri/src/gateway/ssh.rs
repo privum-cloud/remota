@@ -7,6 +7,7 @@ use russh::keys::agent::{client::AgentClient, AgentIdentity};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::ChannelMsg;
 
+use crate::gateway::tunnel::split_host_port;
 use crate::gateway::{with_timeout, SessionSpec, CONNECT_TIMEOUT};
 
 struct ClientHandler;
@@ -189,13 +190,13 @@ async fn connect_and_open(
 
     let mut handle = if let Some(relay) = &spec.relay {
         // Relay self-hosted (NAT traversal): SSH sobre o túnel wss até ao agente, que liga ao sshd do alvo.
-        let (thost, tport) = split_host_port(&spec.target);
+        let (thost, tport) = split_host_port(&spec.target, 22);
         let stream = crate::gateway::relay::connect_relay(relay, &thost, tport).await?;
         client::connect_stream(config.clone(), stream, ClientHandler).await?
     } else if let Some(gw) = &spec.gateway {
         // SSH ao jump host (password OU chave) → túnel direct-tcpip → SSH sobre esse stream.
         let jump = crate::gateway::tunnel::connect_jump(gw).await?;
-        let (thost, tport) = split_host_port(&spec.target);
+        let (thost, tport) = split_host_port(&spec.target, 22);
         let channel = jump
             .channel_open_direct_tcpip(thost, tport as u32, "127.0.0.1", 0)
             .await?;
@@ -203,10 +204,11 @@ async fn connect_and_open(
         _jump_keepalive = Some(jump);
         target
     } else {
+        let (host, port) = split_host_port(&spec.target, 22);
         with_timeout(
             CONNECT_TIMEOUT,
             format!("SSH connect to {}", spec.target),
-            client::connect(config.clone(), spec.target.as_str(), ClientHandler),
+            client::connect(config.clone(), (host.as_str(), port), ClientHandler),
         )
         .await?
     };
@@ -337,14 +339,6 @@ async fn authenticate(
     }
 
     Err(auth_failure_message(&user, &tried, false).into())
-}
-
-/// Separa "host:porta" em (host, porta). Default 22 se faltar/inválida.
-fn split_host_port(target: &str) -> (String, u16) {
-    match target.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(22)),
-        None => (target.to_string(), 22),
-    }
 }
 
 #[cfg(test)]

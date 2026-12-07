@@ -22,10 +22,30 @@ impl Handler for AcceptAllHandler {
     }
 }
 
-pub fn split_host_port(target: &str) -> (String, u16) {
+/// Splits `host`, `host:port`, `[v6]`, `[v6]:port` or a bare `v6` literal into
+/// (host, port). The host comes back without brackets (what `TcpStream::connect((host, port))`,
+/// russh and rustls expect); a missing or invalid port becomes `default_port`.
+pub fn split_host_port(target: &str, default_port: u16) -> (String, u16) {
+    if let Some((host, tail)) = target.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        let port = tail.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default_port);
+        return (host.to_string(), port);
+    }
+    // Two or more colons without brackets: an IPv6 literal, so there is no port to split off.
+    if target.matches(':').count() > 1 {
+        return (target.to_string(), default_port);
+    }
     match target.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(22)),
-        None => (target.to_string(), 22),
+        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(default_port)),
+        None => (target.to_string(), default_port),
+    }
+}
+
+/// Inverse of [`split_host_port`] for display/addresses: brackets an IPv6 host.
+pub fn join_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 
@@ -63,21 +83,58 @@ pub async fn connect_target(
 ) -> Result<(Box<dyn AsyncStream>, Option<Handle<AcceptAllHandler>>), BoxErr> {
     match gateway {
         None => {
+            let (host, port) = split_host_port(target, 22);
             let tcp = with_timeout(
                 CONNECT_TIMEOUT,
                 format!("TCP connect to {target}"),
-                tokio::net::TcpStream::connect(target),
+                tokio::net::TcpStream::connect((host.as_str(), port)),
             )
             .await?;
             Ok((Box::new(tcp), None))
         }
         Some(gw) => {
-            let (host, port) = split_host_port(target);
+            let (host, port) = split_host_port(target, 22);
             let jump = connect_jump(gw).await?;
             let channel = jump
                 .channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0)
                 .await?;
             Ok((Box::new(channel.into_stream()), Some(jump)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn split(t: &str) -> (String, u16) {
+        split_host_port(t, 22)
+    }
+
+    #[test]
+    fn splits_hostnames_and_v4() {
+        assert_eq!(split("example.com"), ("example.com".into(), 22));
+        assert_eq!(split("example.com:2222"), ("example.com".into(), 2222));
+        assert_eq!(split("10.0.0.5:3389"), ("10.0.0.5".into(), 3389));
+        assert_eq!(split("host:notaport"), ("host".into(), 22));
+    }
+
+    #[test]
+    fn splits_ipv6_literals() {
+        assert_eq!(split("[::1]:2222"), ("::1".into(), 2222));
+        assert_eq!(split("[::1]"), ("::1".into(), 22));
+        assert_eq!(split("[2001:db8::7]:bad"), ("2001:db8::7".into(), 22));
+        // Unbracketed: ambiguous with a port, so the whole thing is the host.
+        assert_eq!(split("::1"), ("::1".into(), 22));
+        assert_eq!(split("2001:db8::7"), ("2001:db8::7".into(), 22));
+        assert_eq!(split_host_port("::1", 3389), ("::1".into(), 3389));
+    }
+
+    #[test]
+    fn join_brackets_only_ipv6() {
+        assert_eq!(join_host_port("::1", 22), "[::1]:22");
+        assert_eq!(join_host_port("h.example", 22), "h.example:22");
+        let (h, p) = split(&join_host_port("2001:db8::7", 2222));
+        assert_eq!((h.as_str(), p), ("2001:db8::7", 2222));
     }
 }

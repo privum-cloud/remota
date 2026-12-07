@@ -38,6 +38,11 @@ export interface OpenOpts {
 
 const DEFAULT_PORT: Record<Protocol, number> = { ssh: 22, rdp: 3389, vnc: 5900, telnet: 23 };
 
+/** `host:port`, bracketing an IPv6 literal (`::1` → `[::1]:22`) so the port stays unambiguous. */
+function hostPort(host: string, port: number): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
 async function openGateway(
   target: string,
   protocol: Protocol,
@@ -71,7 +76,7 @@ export function useSessions() {
 
   const openSession = useCallback(async (opts: OpenOpts): Promise<string> => {
     const port = opts.port ?? DEFAULT_PORT[opts.protocol];
-    const target = `${opts.host}:${port}`;
+    const target = hostPort(opts.host, port);
     const id = crypto.randomUUID();
     const { wsUrl, error } = await openGateway(target, opts.protocol, opts.username, opts.password, opts.keyPath, opts.gateway, opts.relay);
     setTabs((t) => [
