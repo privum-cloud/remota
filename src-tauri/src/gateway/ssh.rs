@@ -7,7 +7,7 @@ use russh::keys::agent::{client::AgentClient, AgentIdentity};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::ChannelMsg;
 
-use crate::gateway::SessionSpec;
+use crate::gateway::{with_timeout, SessionSpec, CONNECT_TIMEOUT};
 
 struct ClientHandler;
 
@@ -203,7 +203,12 @@ async fn connect_and_open(
         _jump_keepalive = Some(jump);
         target
     } else {
-        client::connect(config.clone(), spec.target.as_str(), ClientHandler).await?
+        with_timeout(
+            CONNECT_TIMEOUT,
+            format!("SSH connect to {}", spec.target),
+            client::connect(config.clone(), spec.target.as_str(), ClientHandler),
+        )
+        .await?
     };
 
     authenticate(&mut handle, spec).await?;

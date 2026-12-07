@@ -20,7 +20,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
-use crate::gateway::{SessionRegistry, SessionSpec};
+use crate::gateway::{with_timeout, SessionRegistry, SessionSpec, CONNECT_TIMEOUT};
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
@@ -77,9 +77,12 @@ async fn negotiate_and_tls(
     host: &str,
     port: u16,
 ) -> Result<(TlsStream<TcpStream>, Vec<u8>, Vec<Vec<u8>>), BoxErr> {
-    let mut tcp = TcpStream::connect((host, port))
-        .await
-        .map_err(|e| format!("TCP connect to {host}:{port} failed: {e}"))?;
+    let mut tcp = with_timeout(
+        CONNECT_TIMEOUT,
+        format!("TCP connect to {host}:{port}"),
+        TcpStream::connect((host, port)),
+    )
+    .await?;
     let x224_resp = async {
         tcp.write_all(x224_req).await?;
         read_tpkt(&mut tcp).await
