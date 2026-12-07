@@ -329,4 +329,116 @@ mod tests {
             Err(crate::vault::VaultError::BadFormat)
         ));
     }
+
+    // Compatibility fixture: a vault written by the release that used aes-gcm 0.10 (v0.1.13),
+    // sealed with the password below. It must keep opening with every later aes-gcm: this is
+    // what proves the on-disk format did not move. Fake data only (example.com / RFC 5737).
+    // Layout: version(1) m_cost(4) t_cost(4) p_cost(4) salt(16) nonce(12) ciphertext+tag.
+    const FIXTURE_PASSWORD: &str = "fixture-password";
+    const FIXTURE_HEX: &str = concat!(
+        "01004c0000020000000100000029e19c549aac059839cb98230ca8f7f100ac4c",
+        "1eda9358950c27dc14cd1e5f07bd5c97a4402e1b9f2f9c90e0c71a573836c04e",
+        "b3cb97c89302a4c61d898ee733a1dc3810f969efd8fa6a440cd972712e8b80d0",
+        "3d89a0f7efed0621cf4a19a9bb07ad95d7d8ff158f34bd421c2764e6fe01292f",
+        "33b2bac572747a04c74afc41d2d5a712d81544aa3363dc5db7477b8923f8fb82",
+        "844b4c835e46db04b6246a91ceb1abc078b5774941b0999ef8f6b83d6f012a62",
+        "3b1d9a8b39cfbc9e62090c163552dbfcc10d2c847908175e056f73bcb94f2c12",
+        "620a4bb31d7967cd170282a1316bd72eeda1a1829b5d344c6162d4359dc2e2f2",
+        "ac0a664063996500e4d4200e12b00470d951c0da415de43f9c3cda36089055ea",
+        "aa3c5ae66136f11bfed24c96af849ad66857561ae8da35ef45b489d1d567f3a4",
+        "77e7775e3d911cc7518f3e4a50e573eaf1294e4c085f747035ed3cd13af54d3b",
+        "31d2f21677e9b9753978b482acc6bfa575034e616ff9cf6c6285207372199db9",
+        "2d1cd059fe80904bbf113e7af0c34bd925175eadab9b410d7de8d5fc90ac704d",
+        "0482fd4e6bd0fc84ccecf8dc05632d7373765c8acd21343c24df95f115006473",
+        "f0f32688d572cec476c08d5e4f3a5794659987ca21057016213f961abf12fef5",
+        "89f68433c3ef3f6e170d35136e6309f04846a612031ebcab5381e7497b56a049",
+        "3f1bb220a003ce2d65838f79d3eaa207292ba649af6e640febf34e5235a13c72",
+        "c75faf5d7d2d6a9c1ee4ceeec8f164dd7014dcfc1455290832c6a01bc030b5ca",
+        "2a4ce83137a704ed32d7ce853f27467f3b9ee134d759c6037d555a8daaad918f",
+        "f5b136f255b91c220593489a224b437acbc8a6951d1d9e99a367b537d5cc95da",
+        "a01f69177f3dc2ea8b2d964723a098cbd9332b52e7dbcc326e3f2d95cc50a23b",
+        "303fa6c436714b21d4416c9b43ce4cfadef39cdcc314ad7462bd628eb8d60967",
+        "43a5dd09a05512aa27b6d59c610158b7f951393f5e515a4a82f3698e7b160f7a",
+        "069adcb09bb13869cbf6c8f1e47c1ab9f1645128154bc0ffa6da275c9c5e1c8f",
+        "7ed7c8af886a8b0703262722c82e1811e643ee53db0c6c51e80f9a497062d3f0",
+        "e10d0cd3b7bf51631b57b82106f6130cd99d584f2bbaeed0b5996ca291067dae",
+        "ff5aa80099745a4bf3eb7c23b0a4bba96dd81f3680ed794527f4c6906a46693c",
+        "19ce62abefddb88938e6cd20c7b4865bf2af0635e209fb149e37e583e2a22869",
+        "3d63118a1cedac437eaa51948168132cc8084a1f665abac9cd4320a3409bb7a4",
+        "313e41a733b7ab8b4eeb559ab5450d5a094525c565e7c9a784120b1102a47cff",
+        "f380743d0df30f0a43f7353506d7c1b873aa316d4feb4fa6ac26e104db9e3c16",
+        "62970e56a43313faf90b5ba2461d92d5842b7836e44e6bd6681e3d853cf44b00",
+        "a1a8307efb293debf7db62fa981637585ec6d12e"
+    );
+    const FIXTURE_PLAINTEXT: &str = r#"{"nodes":[{"type":"folder","id":"11111111-1111-4111-8111-111111111111","name":"Example servers","defaults":{"username":"example-user","password":"example-pass-1"},"gateway":{"host":"bastion.example.com","port":2222,"username":"example-user"},"children":[{"type":"connection","id":"22222222-2222-4222-8222-222222222222","name":"web-01","conn":{"protocol":"ssh","host":"web-01.example.com","port":22,"credentials":{"username":"example-user","password":"example-pass-2"},"relay":{"url":"wss://relay.example.com","agent_id":"ABCD-EFGH-IJKL"},"always_prompt":false}}]},{"type":"connection","id":"33333333-3333-4333-8333-333333333333","name":"win-01","conn":{"protocol":"rdp","host":"win-01.example.com","credentials":{"username":"Administrator","domain":"EXAMPLE"},"always_prompt":true}}],"trash":[{"node":{"type":"connection","id":"44444444-4444-4444-8444-444444444444","name":"old-telnet","conn":{"protocol":"telnet","host":"192.0.2.10","port":23,"credentials":{},"always_prompt":false}}}]}"#;
+
+    fn fixture_bytes() -> Vec<u8> {
+        assert_eq!(FIXTURE_HEX.len() % 2, 0);
+        (0..FIXTURE_HEX.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&FIXTURE_HEX[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn fixture_from_aes_gcm_0_10_opens_to_the_expected_document() {
+        let bytes = fixture_bytes();
+        // The header is the one the current code writes: VERSION 1 and the default KDF params.
+        assert!(is_encrypted(&bytes));
+        assert_eq!(bytes[0], 1);
+        assert_eq!(u32::from_le_bytes(bytes[1..5].try_into().unwrap()), 19456);
+        assert_eq!(u32::from_le_bytes(bytes[5..9].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(bytes[9..13].try_into().unwrap()), 1);
+
+        let plain = open_document(&bytes, FIXTURE_PASSWORD).expect("fixture must open");
+        assert_eq!(plain, FIXTURE_PLAINTEXT.as_bytes());
+
+        let doc: crate::model::Document = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(doc.nodes.len(), 2);
+        assert_eq!(doc.trash.len(), 1);
+        match &doc.nodes[0] {
+            crate::model::Node::Folder { name, children, .. } => {
+                assert_eq!(name, "Example servers");
+                assert_eq!(children.len(), 1);
+            }
+            other => panic!("expected a folder, got {other:?}"),
+        }
+        match &doc.nodes[1] {
+            crate::model::Node::Connection { name, conn, .. } => {
+                assert_eq!(name, "win-01");
+                assert_eq!(conn.host, "win-01.example.com");
+                assert!(conn.always_prompt);
+            }
+            other => panic!("expected a connection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fixture_fails_closed_with_the_wrong_password() {
+        let bytes = fixture_bytes();
+        assert!(matches!(
+            open_document(&bytes, "not-the-fixture-password"),
+            Err(VaultError::Crypto)
+        ));
+    }
+
+    #[test]
+    fn fixture_fails_closed_when_ciphertext_or_tag_is_tampered() {
+        let good = fixture_bytes();
+        // First ciphertext byte, a middle byte, and the last byte (inside the GCM tag).
+        for idx in [41, good.len() / 2, good.len() - 1] {
+            let mut bad = good.clone();
+            bad[idx] ^= 0x01;
+            assert!(
+                matches!(open_document(&bad, FIXTURE_PASSWORD), Err(VaultError::Crypto)),
+                "flipping byte {idx} must be rejected"
+            );
+        }
+        // A truncated tag is rejected too.
+        let truncated = &good[..good.len() - 1];
+        assert!(matches!(
+            open_document(truncated, FIXTURE_PASSWORD),
+            Err(VaultError::Crypto)
+        ));
+    }
 }
