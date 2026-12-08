@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Gateway, Protocol, Relay } from "../lib/vaultApi";
+import { splitHostField } from "../lib/hostField";
 
 type SessionInfo = { wsUrl: string; kind: string };
 
@@ -75,8 +76,10 @@ export function useSessions() {
   tabsRef.current = tabs;
 
   const openSession = useCallback(async (opts: OpenOpts): Promise<string> => {
-    const port = opts.port ?? DEFAULT_PORT[opts.protocol];
-    const target = hostPort(opts.host, port);
+    // A port typed into the Host field (`host:3390`) is honoured; the Port field wins when both are set.
+    const typed = splitHostField(opts.host);
+    const port = opts.port ?? typed.port ?? DEFAULT_PORT[opts.protocol];
+    const target = hostPort(typed.host, port);
     const id = crypto.randomUUID();
     const { wsUrl, error } = await openGateway(target, opts.protocol, opts.username, opts.password, opts.keyPath, opts.gateway, opts.relay);
     setTabs((t) => [
