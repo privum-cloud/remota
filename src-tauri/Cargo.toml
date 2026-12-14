@@ -42,7 +42,7 @@ russh = { version = "0.66", default-features = false, features = ["ring", "flate
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-webpki-roots = "0.26"
+webpki-roots = "1.0"
 # RDP: RDCleanPath PDU (same crate family as the ironrdp-web client) for the /rdp proxy.
 ironrdp-rdcleanpath = "0.2"
 
