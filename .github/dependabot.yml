@@ -1,28 +1,63 @@
-# Version and security updates. Each ecosystem gets its own PRs so a dependency bump never
-# rides along with something else, and the actions used by CI and by the signing workflow are
-# kept current even though they are pinned to a commit.
+# Version and security updates, one monthly run per ecosystem. Small bumps are grouped so a run
+# opens a handful of PRs instead of one per crate; a dependency bump still never rides along with
+# anything else, and the actions used by CI and by the signing workflow stay current even though
+# they are pinned to a commit.
+#
+# `ignore` also suppresses Dependabot's security-update PRs for what it matches. The alerts
+# themselves still open, so a held dependency is still reported when it becomes vulnerable.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /src-tauri
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      # Patch only: for a 0.x crate Dependabot calls 0.29 -> 0.30 "minor", and that is breaking.
+      cargo-patch:
+        update-types: ["patch"]
+    ignore:
+      # The Tauri crates must move in step with @tauri-apps/* (`tauri build` refuses a
+      # major.minor mismatch, and CI never runs it). Minor upgrades are done by hand as one
+      # change covering both sides, tested on a display. Patches inside a minor are safe.
+      - dependency-name: "tauri*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   # The relay and the agent are a separate workspace with their own lockfile.
   - package-ecosystem: cargo
     directory: /server
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      cargo-patch:
+        update-types: ["patch"]
+    ignore:
+      # axum still uses tokio-tungstenite 0.29; 0.30 here would put two copies in the tree.
+      # Lift this when axum moves.
+      - dependency-name: "tokio-tungstenite"
+        versions: [">= 0.30"]
 
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # Same rule as the Tauri crates above.
+      - dependency-name: "@tauri-apps/*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # Vite 8 needs @vitejs/plugin-react 6 in the same change; it is being done by hand.
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
