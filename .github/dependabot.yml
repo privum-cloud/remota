@@ -1,3 +1,7 @@
+# VERSION UPDATES ARE PAUSED: every `open-pull-requests-limit` is 0, so Dependabot opens no
+# version-update PRs. Security alerts and security-update PRs are not affected. Dependency bumps
+# are done by hand, as grouped PRs of our own. To resume, raise the limits again.
+#
 # Version and security updates, one monthly run per ecosystem. Small bumps are grouped so a run
 # opens a handful of PRs instead of one per crate; a dependency bump still never rides along with
 # anything else, and the actions used by CI and by the signing workflow stay current even though
@@ -11,7 +15,7 @@ updates:
     directory: /src-tauri
     schedule:
       interval: monthly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     groups:
       # Patch only: for a 0.x crate Dependabot calls 0.29 -> 0.30 "minor", and that is breaking.
       cargo-patch:
@@ -28,7 +32,7 @@ updates:
     directory: /server
     schedule:
       interval: monthly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     groups:
       cargo-patch:
         update-types: ["patch"]
@@ -42,7 +46,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     groups:
       npm-minor-and-patch:
         update-types: ["minor", "patch"]
@@ -58,6 +62,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 0
     groups:
       actions:
         patterns: ["*"]
