@@ -44,5 +44,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1.0"
 # RDP: RDCleanPath PDU (same crate family as the ironrdp-web client) for the /rdp proxy.
-ironrdp-rdcleanpath = "0.2"
+ironrdp-rdcleanpath = "0.3"
 
