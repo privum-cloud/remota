@@ -111,6 +111,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_webview_runs_under_a_content_security_policy() {
+        // The webview can call `list_tree`, which returns every stored password. A policy is
+        // what stands between one injected script and the whole vault, so it must not quietly
+        // go back to `null` or grow a hole.
+        let config = shipped_config();
+        let csp = config["app"]["security"]["csp"]
+            .as_object()
+            .expect("app.security.csp must be set, as a map of directives");
+        let directive = |name: &str| {
+            csp.get(name).and_then(|v| v.as_str()).unwrap_or_else(|| panic!("csp needs {name}"))
+        };
+
+        let script = directive("script-src");
+        for hole in ["'unsafe-inline'", "'unsafe-eval'", "*", "http:", "https:", "data:", "blob:"] {
+            assert!(
+                !script.split_whitespace().any(|s| s == hole),
+                "script-src must not allow {hole}: {script}"
+            );
+        }
+        // ironrdp-web is WebAssembly; without this the RDP renderer cannot start.
+        assert!(script.contains("'wasm-unsafe-eval'"), "RDP needs WebAssembly: {script}");
+
+        // Sessions travel over the local gateway, on a port chosen at startup.
+        let connect = directive("connect-src");
+        assert!(connect.contains("ws://127.0.0.1:*"), "sessions need the local gateway: {connect}");
+        for source in connect.split_whitespace() {
+            assert!(
+                matches!(source, "'self'" | "ipc:" | "http://ipc.localhost" | "ws://127.0.0.1:*"),
+                "the webview has no business connecting to {source}"
+            );
+        }
+
+        assert_eq!(directive("default-src"), "'self'");
+        assert_eq!(directive("object-src"), "'none'");
+    }
+
+    #[test]
+    fn inline_styles_survive_the_policy() {
+        // React and xterm.js style elements through `style` attributes and injected `<style>`
+        // tags. Tauri adds a nonce to every directive it manages, and a nonce makes browsers
+        // ignore 'unsafe-inline' — which would strip the layout from the whole application.
+        // Opting `style-src` out of that rewriting is what keeps 'unsafe-inline' effective.
+        let config = shipped_config();
+        let security = &config["app"]["security"];
+        let untouched = security["dangerousDisableAssetCspModification"]
+            .as_array()
+            .expect("style-src must be left unmodified by Tauri");
+        assert!(untouched.iter().any(|d| d == "style-src"));
+        assert!(!untouched.iter().any(|d| d == "script-src"), "scripts keep Tauri's nonces");
+        assert!(security["csp"]["style-src"].as_str().unwrap().contains("'unsafe-inline'"));
+    }
+
     /// The configuration as it will be compiled into the binary.
     fn shipped_config() -> serde_json::Value {
         let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tauri.conf.json"))
